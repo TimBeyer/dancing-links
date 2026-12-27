@@ -11,18 +11,50 @@
  * - Struct-of-Arrays data layout using adaptive 16/32-bit navigation fields
  * - Index-based references with a width-appropriate reserved sentinel
  * - Pre-allocated storage based on constraint matrix analysis
- * - State machine pattern to avoid recursion and enable goto-like control flow
+ * - Iterative search with a resumable stack of choices
  *
  * ALGORITHM OPTIMIZATIONS:
  * - Early termination for impossible constraints (columns with 0 options)
  * - Unit propagation for forced moves (columns with 1 option)
+ * - Delay backtracking until the first branch and log removals for short rows
  * - Pre-calculated pointers to reduce data dependencies
  * - Local typed-array aliases to avoid repeated object-property loads in hot loops
  */
 
-import { ConstraintRow, Result } from '../types/interfaces.js'
-import { ColumnStore, NodeStore } from './data-structures.js'
-import { SearchContext } from './problem-builder.js'
+import type { ConstraintRow, Result } from '../types/interfaces.js'
+import type { ColumnStore, NodeStore } from './data-structures.js'
+import type { SearchContext } from './problem-builder.js'
+
+type UndoStack = NodeStore['up']
+
+// Logging costs a write and a read per unlinked node. Ordinary DLX instead
+// rediscovers one row at a time, and amortizes the lookup over all its nodes.
+// Random matrices with varying row widths showed a crossover near eight
+// entries per row. Use the mean so dispatch needs no extra input traversal.
+const WIDE_ROW_LENGTH = 8
+
+/**
+ * A node can be unlinked only once along the active path. Its up/down slots
+ * retain the neighbors it had at removal. Replaying removals in reverse makes
+ * those neighbors valid again without finding each affected row a second time.
+ */
+function restoreNodes(
+  nodes: NodeStore,
+  columns: ColumnStore,
+  undo: UndoStack,
+  top: number
+): number {
+  const { up, down, col } = nodes
+  const { len } = columns
+  for (let nn = undo[--top]; nn !== 0; nn = undo[--top]) {
+    const uu = up[nn]
+    const dd = down[nn]
+    down[uu] = nn
+    up[dd] = nn
+    len[col[nn]]++
+  }
+  return top
+}
 
 /**
  * Hide a column and every row that intersects it.
@@ -65,6 +97,7 @@ function cover(nodes: NodeStore, columns: ColumnStore, colIndex: number): void {
     rr = nextRR
   }
 }
+
 /** Restore a previously covered column. */
 function uncover(nodes: NodeStore, columns: ColumnStore, colIndex: number): void {
   const { down, up, col, rowIndex, rowStart } = nodes
@@ -98,6 +131,57 @@ function uncover(nodes: NodeStore, columns: ColumnStore, colIndex: number): void
   next[leftColIndex] = colIndex
   prev[rightColIndex] = colIndex
 }
+
+/**
+ * Cover a column while recording the removed nodes in order. Keep the two
+ * cover loops separate so the choice of restoration strategy happens once
+ * per column, outside the per-node operations.
+ */
+function coverLogged(
+  nodes: NodeStore,
+  columns: ColumnStore,
+  colIndex: number,
+  undo: UndoStack,
+  top: number
+): number {
+  const { down, up, col, rowIndex, rowStart } = nodes
+  const { len, prev, next } = columns
+  const leftColIndex = prev[colIndex]
+  const rightColIndex = next[colIndex]
+  next[leftColIndex] = rightColIndex
+  prev[rightColIndex] = leftColIndex
+  const colHeadIndex = colIndex
+  for (let rr = down[colHeadIndex]; rr !== colHeadIndex; ) {
+    const nextRR = down[rr]
+    const row = rowIndex[rr]
+    const firstInRow = rowStart[row]
+    const afterRow = rowStart[row + 1]
+    // The log preserves removal order. Walk one contiguous range, shifting
+    // positions at or beyond the pivot by one to skip it without splitting
+    // each short row into two variable-length loops.
+    for (let i = firstInRow; i < afterRow - 1; i++) {
+      const nn = i + Number(i >= rr)
+      const uu = up[nn]
+      const dd = down[nn]
+      down[uu] = dd
+      up[dd] = uu
+      len[col[nn]]--
+      undo[top++] = nn
+    }
+    rr = nextRR
+  }
+  return top
+}
+
+/** Vertical links are already restored. Relink the header in the primary list. */
+function relink(columns: ColumnStore, colIndex: number): void {
+  const { prev, next } = columns
+  const leftColIndex = prev[colIndex]
+  const rightColIndex = next[colIndex]
+  next[leftColIndex] = colIndex
+  prev[rightColIndex] = colIndex
+}
+
 /**
  * Cover every other column in a chosen row as one hot operation.
  *
@@ -149,6 +233,7 @@ function coverRow(nodes: NodeStore, columns: ColumnStore, currentNodeIndex: numb
     afterRange = currentNodeIndex
   }
 }
+
 /** Restore a chosen row's other columns in the exact reverse order of coverRow. */
 function uncoverRow(nodes: NodeStore, columns: ColumnStore, currentNodeIndex: number): void {
   const { down, up, col, rowIndex, rowStart } = nodes
@@ -194,6 +279,7 @@ function uncoverRow(nodes: NodeStore, columns: ColumnStore, currentNodeIndex: nu
     beforeRange = currentNodeIndex
   }
 }
+
 /** Select the shortest active primary column. */
 function pickBestColumn(columns: ColumnStore): number {
   const rootColIndex = 0
@@ -239,7 +325,7 @@ function pickBestColumn(columns: ColumnStore): number {
  * Materialize one solution outside the search loop's optimization unit.
  *
  * Object creation is rare relative to link updates. Isolating it here keeps
- * allocation feedback out of the hot state machine, while the exact-size result
+ * allocation feedback out of the search loop, while the exact-size result
  * array avoids dynamic growth for each solution that is returned.
  */
 function materializeSolution<T>(
@@ -260,124 +346,142 @@ function materializeSolution<T>(
 }
 
 /**
- * State machine states for Dancing Links search algorithm
- *
- * The algorithm uses explicit state transitions to avoid recursion and enable
- * resumable search for generator-style iteration.
+ * Before the first branch every choice is mandatory. A fresh search owns its
+ * links, so it never needs to undo this prefix. Keeping the loop separate also
+ * lets V8 inline the ordinary cover operations independently of backtracking.
  */
-enum SearchState {
-  /** Select next column to cover and prepare for choice iteration */
-  FORWARD,
-  /** Try current choice by covering intersecting columns */
-  ADVANCE,
-  /** Backtrack by uncovering columns when no valid choices remain */
-  BACKUP,
-  /** Restore state after backtracking to try next choice */
-  RECOVER,
-  /** Search completed - either found enough solutions or exhausted search space */
-  DONE
+export function search<T>(context: SearchContext<T>, numSolutions: number): Result<T>[][] {
+  if (context.hasStarted) {
+    return context.level < 0 ? [] : explore(context, numSolutions, 0)
+  }
+
+  context.hasStarted = true
+  const { nodes, columns, choice } = context
+  const { next, len } = columns
+  let level = 0
+  while (next[0] !== 0) {
+    const pivot = pickBestColumn(columns)
+    const length = len[pivot]
+    if (length === 0) {
+      context.level = -1
+      return []
+    }
+    if (length > 1) {
+      context.firstBranch = level
+      context.level = level
+
+      // Zero is the root header, so it can delimit removals in the log.
+      // Each depth uses one marker for the pivot and one for the chosen row.
+      // A path visits each data node at most once and consumes at least
+      // one distinct row and one distinct primary column per depth.
+      const dataNodes = nodes.size - columns.size
+      if (dataNodes < WIDE_ROW_LENGTH * context.rows.length) {
+        const capacity = dataNodes + 2 * Math.min(context.rows.length, columns.size - 1)
+        context.undo =
+          nodes.up instanceof Uint16Array ? new Uint16Array(capacity) : new Int32Array(capacity)
+      }
+      return explore(context, numSolutions, pivot)
+    }
+
+    const node = nodes.down[pivot]
+    choice[level++] = node
+    cover(nodes, columns, pivot)
+    coverRow(nodes, columns, node)
+  }
+  context.level = -1
+  return [materializeSolution(nodes, context.rows, choice, level - 1)]
 }
 
 /**
- * Execute Dancing Links search using SearchContext for resumable state
- *
- * The context preserves algorithm state between calls, enabling generator-style
- * iteration without modifying the core algorithm to use generators directly.
+ * A nonzero pivot starts a level with at least one candidate. Zero means
+ * backtrack, including when resuming just after yielding a solution. The
+ * chosen node identifies both the row to undo and its still-covered pivot.
  */
-export function search<T>(context: SearchContext<T>, numSolutions: number): Result<T>[][] {
-  const { nodes, columns } = context
+function explore<T>(context: SearchContext<T>, numSolutions: number, pivot: number): Result<T>[][] {
+  const { nodes, columns, choice, firstBranch, undo } = context
   const { down, col } = nodes
-  const { next } = columns
+  const { next, len } = columns
   const solutions: Result<T>[][] = []
-
-  // Root column is always at index 0 (created by ProblemBuilder)
-  const rootColIndex = 0
-  let currentSearchState: SearchState
-
-  if (!context.hasStarted) {
-    currentSearchState = SearchState.FORWARD
-    context.hasStarted = true
-  } else if (context.level > 0 || next[rootColIndex] === rootColIndex) {
-    // A limited search can pause immediately after a solution at level 0. In
-    // that state every primary column is still covered, so the empty root list
-    // distinguishes a resumable choice from an exhausted root-level search.
-    currentSearchState = SearchState.RECOVER
-  } else {
-    // Must be: hasStarted=true && level=0 (backtracked to root)
-    /**
-     * Search exhaustion detection: level 0 with hasStarted=true indicates
-     * that we've backtracked all the way from the deepest search level back
-     * to the root, meaning all possible solution branches have been explored.
-     *
-     * This state occurs when:
-     * 1. We've found solutions and backtracked to find more
-     * 2. We've exhausted all choices at every level
-     * 3. No more solutions exist in the search space
-     */
-    return []
-  }
-
-  // Keep the state transitions in one stable function. Besides avoiding call
-  // overhead, this prevents V8 from deoptimizing on fresh nested-function
-  // identities every time a new problem is solved.
+  let level = context.level
+  let top = context.undoTop
   while (true) {
-    switch (currentSearchState as SearchState) {
-      case SearchState.FORWARD: {
-        const bestColIndex = pickBestColumn(columns)
-        context.bestColIndex = bestColIndex
-        cover(nodes, columns, bestColIndex)
-
-        const currentNodeIndex = down[bestColIndex]
-        context.currentNodeIndex = currentNodeIndex
-        context.choice[context.level] = currentNodeIndex
-        currentSearchState = SearchState.ADVANCE
-        break
+    let currentNodeIndex: number
+    if (pivot !== 0) {
+      if (undo) {
+        undo[top++] = 0
+        top = coverLogged(nodes, columns, pivot, undo, top)
+      } else {
+        cover(nodes, columns, pivot)
       }
-      case SearchState.ADVANCE: {
-        const currentNodeIndex = context.currentNodeIndex
-        if (currentNodeIndex === context.bestColIndex) {
-          currentSearchState = SearchState.BACKUP
-          break
+      currentNodeIndex = down[pivot]
+    } else {
+      currentNodeIndex = choice[level]!
+      const previousPivot = col[currentNodeIndex]
+      if (undo) {
+        const row = nodes.rowIndex[currentNodeIndex]
+        const start = nodes.rowStart[row]
+        const end = nodes.rowStart[row + 1]
+        top = restoreNodes(nodes, columns, undo, top)
+        for (let i = end - 2; i >= start; i--) {
+          const other = i + Number(i >= currentNodeIndex)
+          relink(columns, col[other])
         }
-
-        coverRow(nodes, columns, currentNodeIndex)
-
-        if (next[rootColIndex] === rootColIndex) {
-          solutions.push(materializeSolution(nodes, context.rows, context.choice, context.level))
-
-          currentSearchState =
-            solutions.length === numSolutions ? SearchState.DONE : SearchState.RECOVER
-          break
-        }
-
-        context.level++
-        currentSearchState = SearchState.FORWARD
-        break
-      }
-      case SearchState.BACKUP:
-        uncover(nodes, columns, context.bestColIndex)
-
-        if (context.level === 0) {
-          currentSearchState = SearchState.DONE
-          break
-        }
-
-        context.level--
-        context.currentNodeIndex = context.choice[context.level]!
-        context.bestColIndex = col[context.currentNodeIndex]
-        currentSearchState = SearchState.RECOVER
-        break
-      case SearchState.RECOVER: {
-        const currentNodeIndex = context.currentNodeIndex
+      } else {
         uncoverRow(nodes, columns, currentNodeIndex)
-        const nextNodeIndex = down[currentNodeIndex]
-        context.currentNodeIndex = nextNodeIndex
-        context.choice[context.level] = nextNodeIndex
-        currentSearchState = SearchState.ADVANCE
-        break
       }
-      default:
-        return solutions
+
+      // Try the next candidate, or unwind the pivot if none remain.
+      currentNodeIndex = down[currentNodeIndex]
+      if (currentNodeIndex === previousPivot) {
+        if (level === firstBranch) {
+          context.level = -1
+          return solutions
+        }
+        if (undo) {
+          top = restoreNodes(nodes, columns, undo, top)
+          relink(columns, previousPivot)
+        } else {
+          uncover(nodes, columns, previousPivot)
+        }
+        level--
+        continue
+      }
     }
+
+    choice[level] = currentNodeIndex
+
+    // The pivot stays covered between sibling choices. The remaining
+    // columns can be covered in storage order as long as backtracking undoes
+    // them in reverse. This leaves the order of candidate rows intact.
+    if (undo) {
+      const row = nodes.rowIndex[currentNodeIndex]
+      const start = nodes.rowStart[row]
+      const end = nodes.rowStart[row + 1]
+      undo[top++] = 0
+      for (let i = start; i < end - 1; i++) {
+        const other = i + Number(i >= currentNodeIndex)
+        top = coverLogged(nodes, columns, col[other], undo, top)
+      }
+    } else {
+      coverRow(nodes, columns, currentNodeIndex)
+    }
+
+    if (next[0] === 0) {
+      solutions.push(materializeSolution(nodes, context.rows, choice, level))
+      if (solutions.length === numSolutions) {
+        context.level = level
+        context.undoTop = top
+        return solutions
+      }
+    } else {
+      const best = pickBestColumn(columns)
+      if (len[best] !== 0) {
+        level++
+        pivot = best
+        continue
+      }
+    }
+    // A solution or an empty column ends this branch.
+    pivot = 0
   }
 }

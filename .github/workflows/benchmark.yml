@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runtime: [node-22, node-24, node-25, bun-latest]
+        runtime: [node-22, node-24, node-26, bun-latest]
 
     steps:
       - name: Checkout repository
@@ -43,13 +43,15 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ steps.version.outputs.value }}
+          check-latest: true
           cache: 'npm'
 
       - name: Setup Node.js (bun runtime)
         if: startsWith(matrix.runtime, 'bun-')
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
+          node-version: 26
+          check-latest: true
           cache: 'npm'
 
       - name: Setup Bun
@@ -66,11 +68,13 @@ jobs:
           echo "commit=$MERGE_BASE" >> $GITHUB_OUTPUT
           echo "Merge base: $MERGE_BASE"
 
+      # benchmark:json builds both checkouts. Skip install scripts on both
+      # sides so historical profiler addons need not compile on newer Node.
       - name: Benchmark baseline (merge-base)
         run: |
           echo "Benchmarking merge-base: ${{ steps.merge-base.outputs.commit }}"
           git checkout ${{ steps.merge-base.outputs.commit }}
-          npm ci
+          npm ci --ignore-scripts
 
           # Check if benchmark:json script exists in package.json
           if [ -f package.json ] && grep -q '"benchmark:json"' package.json; then
@@ -98,7 +102,7 @@ jobs:
         run: |
           echo "Benchmarking PR: ${{ github.sha }}"
           git checkout ${{ github.sha }}
-          npm ci
+          npm ci --ignore-scripts
 
           # Use appropriate runtime for benchmark
           if [[ "${{ matrix.runtime }}" == bun-* ]]; then

@@ -9,6 +9,7 @@
 /built/typings/test/
 
 # Configuration files
+/.node-version
 /tsconfig*.json
 /eslint.config.js
 /.eslintrc*
