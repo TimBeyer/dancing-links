@@ -16,17 +16,18 @@ import { NodeStore, ColumnStore, calculateCapacity, NULL_INDEX } from './data-st
  * to use generators directly.
  */
 export interface SearchContext<T> {
-  /** Current depth in the search tree */
+  /** Per-search undo log and cursor, retained across generator yields. */
+  undo: NodeStore['up'] | undefined
+  undoTop: number
+
+  /** Shallowest choice that needs to be undone. */
+  firstBranch: number
+
+  /** Current depth in the search tree, or -1 after exhaustion. */
   level: number
 
   /** Stack of node indices chosen at each search level */
   choice: number[]
-
-  /** Column selected for covering at current level */
-  bestColIndex: number
-
-  /** Current node being tried in the selected column */
-  currentNodeIndex: number
 
   /** Whether this context has been used for search before */
   hasStarted: boolean
@@ -92,9 +93,10 @@ export class ProblemBuilder {
     return {
       level: 0,
       choice: [],
-      bestColIndex: 0,
-      currentNodeIndex: 0,
       hasStarted: false,
+      firstBranch: 0,
+      undo: undefined,
+      undoTop: 0,
       nodes,
       columns,
       rows
@@ -113,9 +115,10 @@ export class ProblemBuilder {
     return {
       level: 0,
       choice: [],
-      bestColIndex: 0,
-      currentNodeIndex: 0,
       hasStarted: false,
+      firstBranch: 0,
+      undo: undefined,
+      undoTop: 0,
       nodes: template.nodes.clone(),
       columns: template.columns.clone(),
       rows: template.rows

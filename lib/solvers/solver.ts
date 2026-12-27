@@ -149,13 +149,8 @@ export class ProblemSolver<T, Mode extends SolverMode> {
   /**
    * Create a generator that yields solutions one at a time.
    *
-   * This provides a streaming interface for iterating over solutions.
-   * The generator builds problem structures once and yields solutions
-   * from the complete solution set.
-   *
-   * **Performance Note**: This implementation computes all solutions upfront,
-   * so it's only beneficial when you plan to iterate through many (but not
-   * necessarily all) solutions. For single solutions, use `findOne()` instead.
+   * Each generator builds a private search context once. It pauses at each
+   * solution and resumes backtracking when the next solution is requested.
    *
    * @returns Generator that yields individual solutions
    *
@@ -198,8 +193,8 @@ export class ProblemSolver<T, Mode extends SolverMode> {
 
   private createSearchContext(constraints: ConstraintRow<T>[]): SearchContext<T> {
     if (this.contextTemplate) {
-      // The compiled template remains immutable; each solve mutates only its two
-      // native-copied buffers, preserving solver independence without rebuilding.
+      // Searches share immutable metadata. Each clone owns its mutable links
+      // and allocates its own undo log if needed.
       return ProblemBuilder.cloneContext(this.contextTemplate)
     }
 

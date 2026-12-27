@@ -90,7 +90,7 @@ Node's built-in CPU profiler writes `profile.cpuprofile`. Load it into Chrome De
 
 ### Core Algorithm
 
-The algorithm uses a state machine pattern to avoid recursion and closely follows [Knuth's reference implementation](https://cs.stanford.edu/~knuth/programs/dance.w). The core algorithm is implemented using efficient data structures optimized for the Dancing Links technique.
+The solver implements [Knuth's Dancing Links algorithm](https://cs.stanford.edu/~knuth/programs/dance.w) iteratively. Each search owns its mutable links and keeps a stack of chosen nodes so generators can pause between solutions.
 
 ### Project Structure
 
@@ -106,13 +106,11 @@ The algorithm uses a state machine pattern to avoid recursion and closely follow
 
 ### Algorithm Structure
 
-The core algorithm (`lib/core/algorithm.ts`) uses a state machine pattern with these states:
+In `lib/core/algorithm.ts`, `search` takes any forced moves before the first branch. Every solution shares these choices, so backtracking stops at the first branch. A fully forced search can finish without allocating an undo log.
 
-- **FORWARD**: Select next column to cover
-- **ADVANCE**: Try next option for selected column
-- **BACKUP**: Backtrack when no options remain
-- **RECOVER**: Restore previous state when backtracking
-- **DONE**: Solution found or search complete
+At a branch, `explore` covers the chosen column once and tries its candidate rows in order. A solution, an empty required column, or resuming a generator triggers backtracking. The chosen node identifies the row and its column, even when the search pauses at depth zero.
+
+For inputs averaging fewer than eight entries per row, the solver records removed node indices and restores them in reverse order. The log reserves one index per data node and two markers per possible depth. Each entry takes two or four bytes, matching the node links. Wider rows use the ordinary Dancing Links traversal to restore links without the extra writes.
 
 ### Data Structures
 
