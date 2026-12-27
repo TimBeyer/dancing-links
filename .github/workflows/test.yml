@@ -16,7 +16,7 @@ jobs:
 
     strategy:
       matrix:
-        runtime: [node-22, node-24, node-25, bun-latest]
+        runtime: [node-22, node-24, node-26, bun-latest]
 
     steps:
       - name: Checkout repository
@@ -35,13 +35,15 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ steps.version.outputs.value }}
+          check-latest: true
           cache: 'npm'
 
       - name: Setup Node.js (bun runtime)
         if: startsWith(matrix.runtime, 'bun-')
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
+          node-version: 26
+          check-latest: true
           cache: 'npm'
 
       - name: Setup Bun

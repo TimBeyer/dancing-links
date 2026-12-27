@@ -4,7 +4,7 @@ This document contains information for developers working on the dancing-links l
 
 ## Prerequisites
 
-- Node.js 20 or higher
+- Use Node.js 26 for development (see `.node-version`). CI tests the latest patches of Node.js 22, 24 and 26.
 - npm 8 or higher
 
 ## Setup
@@ -84,7 +84,7 @@ Generate CPU profiles for performance analysis:
 npm run profile
 ```
 
-This creates `profile.cpuprofile` which can be loaded into Chrome DevTools for detailed performance analysis.
+Node's built-in CPU profiler writes `profile.cpuprofile`. Load it into Chrome DevTools to inspect where the solver spends its time.
 
 ## Architecture & Implementation
 

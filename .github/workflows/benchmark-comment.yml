@@ -50,12 +50,12 @@ jobs:
           name: benchmark-results-node-24
           path: ${{ runner.temp }}/benchmark-results
 
-      - name: Download Node.js 25 benchmark artifact
+      - name: Download Node.js 26 benchmark artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: ${{ github.event.workflow_run.id }}
-          name: benchmark-results-node-25
+          name: benchmark-results-node-26
           path: ${{ runner.temp }}/benchmark-results
 
       - name: Sanitize benchmark report
@@ -69,7 +69,7 @@ jobs:
             const path = require('path')
 
             const root = fs.realpathSync(process.env.BENCHMARK_RESULTS)
-            const expectedRuntimes = ['bun-latest', 'node-22', 'node-24', 'node-25']
+            const expectedRuntimes = ['bun-latest', 'node-22', 'node-24', 'node-26']
 
             const truncateUtf8 = (value, maxBytes) => {
               const bytes = Buffer.from(value, 'utf8')

@@ -41,9 +41,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          # Preserve the runtime used by the release benchmarks before OIDC
-          # publishing required the release job itself to use Node.js 24.
-          node-version: 25
+          node-version: 26
+          check-latest: true
           cache: 'npm'
 
       - name: Install dependencies
@@ -95,7 +94,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: 26
+          check-latest: true
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
 
